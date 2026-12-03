@@ -3340,7 +3340,8 @@ export async function autoTailorResumeToJD(params: {
   const baselineScoring = scoreResume(params.resumeText, reqs, params.jobText);
 
   let audit: UnifiedATSAudit | null = null;
-  if (process.env.GEMINI_API_KEY) {
+  const { hasConfiguredAiProvider } = await import("../ai/provider");
+  if (hasConfiguredAiProvider()) {
     try {
       const { analyzeResume } = await import("./analysis");
       const res = await analyzeResume(params.resumeText, params.jobText);

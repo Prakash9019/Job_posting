@@ -75,7 +75,8 @@ Fill in the required configuration values:
 | Variable | Description | Example |
 | :--- | :--- | :--- |
 | `DATABASE_URL` | SQLite database path | `"file:./data/dev.db"` |
-| `GEMINI_API_KEY` | Google Gemini API key from [Google AI Studio](https://aistudio.google.com/) | `"AIzaSy..."` |
+| `OPENROUTER_API_KEY` | Primary AI provider key from [OpenRouter](https://openrouter.ai/keys) | `"sk-or-v1-..."` |
+| `GEMINI_API_KEY` | Fallback Google Gemini API key from [Google AI Studio](https://aistudio.google.com/) | `"AIzaSy..."` |
 | `GOOGLE_CLIENT_ID` | OAuth 2.0 Client ID from Google Cloud Console | `"xxxx.apps.googleusercontent.com"` |
 | `GOOGLE_CLIENT_SECRET` | OAuth 2.0 Client Secret from Google Cloud Console | `"GOCSPX-xxxx"` |
 | `NEXT_PUBLIC_APP_URL` | Application root URL | `"http://localhost:3000"` |

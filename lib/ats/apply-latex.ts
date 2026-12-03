@@ -1,5 +1,5 @@
 import "@/lib/ats/pdf-polyfill";
-import { GoogleGenAI } from "@google/genai";
+import { generateAiCompletion, hasConfiguredAiProvider } from "@/lib/ai/provider";
 import {
   generateATSLatex,
   cleanLingeringPlaceholders,
@@ -566,22 +566,10 @@ export async function applyImprovementsToLatexWithAI(params: ApplyLatexParams): 
       }
     }
 
-    // Path 2 (SECONDARY): If deterministic patcher fails to compile, use Gemini AI as fallback.
+    // Path 2 (SECONDARY): If deterministic patcher fails to compile, use OpenRouter (primary) / Gemini (fallback).
     // AI is NOT used as the first choice to avoid non-deterministic formatting drift between runs.
-    if (!compileResult.success && process.env.GEMINI_API_KEY) {
+    if (!compileResult.success && hasConfiguredAiProvider()) {
       try {
-        const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-        const candidateModels = Array.from(
-          new Set(
-            [
-              process.env.GEMINI_EXTRACTION_MODEL,
-              "gemini-2.5-pro",
-              "gemini-2.5-flash",
-              "gemini-2.0-flash",
-            ].filter(Boolean)
-          )
-        ) as string[];
-
         const prompt = `You are an elite LaTeX resume compiler and ATS optimization specialist.
 Your task is to update the candidate's existing LaTeX resume code with ATS-optimized content improvements, while STRICTLY PRESERVING 100% of the LaTeX template's visual styling, preamble, packages, commands, macros, margins, fonts, and document geometry.
 
@@ -599,29 +587,28 @@ CRITICAL RULES:
 3. HYPERLINK INTEGRITY: All \\href{url}{label} links, GitHub, LinkedIn, email, and project links from the original template must remain intact.
 4. COMPILABLE OUTPUT ONLY: Return ONLY compilable LaTeX code. Do NOT output markdown code fences (\`\`\`latex or \`\`\`), do NOT output any explanations or commentary. Start with the \\documentclass line and end with \\end{document}.`;
 
-        for (const model of candidateModels) {
-          try {
-            const resp = await ai.models.generateContent({
-              model,
-              contents: [{ role: "user", parts: [{ text: prompt }] }],
-              config: { temperature: 0.1, maxOutputTokens: 12000 },
-            });
-            const textResp = resp.text?.trim() || "";
-            const cleanedResp = cleanLatexMarkdownFences(textResp);
-            if (cleanedResp.includes("\\documentclass") && cleanedResp.includes("\\begin{document}")) {
-              const safeAiLatex = cleanLingeringPlaceholders(
-                ensureAllHrefsPreservedInLatex(cleanedResp, [baseLatex, sanitizedText]),
-                true
-              );
-              const testCompile = await validateAndCompileLatex(safeAiLatex, [baseLatex, sanitizedText]);
-              if (testCompile.success) {
-                updatedLatex = safeAiLatex;
-                compileResult = testCompile;
-                break;
-              }
-            }
-          } catch (modelErr) {
-            console.warn(`AI LaTeX synthesis with ${model} failed, trying next:`, modelErr);
+        const aiResult = await generateAiCompletion({
+          task: "latex",
+          label: "LaTeX synthesis",
+          prompt,
+          temperature: 0.1,
+          maxOutputTokens: 12000,
+          validateResponse: (txt) => {
+            const cleaned = cleanLatexMarkdownFences(txt);
+            return cleaned.includes("\\documentclass") && cleaned.includes("\\begin{document}");
+          },
+        });
+
+        const cleanedResp = cleanLatexMarkdownFences(aiResult.text);
+        if (cleanedResp.includes("\\documentclass") && cleanedResp.includes("\\begin{document}")) {
+          const safeAiLatex = cleanLingeringPlaceholders(
+            ensureAllHrefsPreservedInLatex(cleanedResp, [baseLatex, sanitizedText]),
+            true
+          );
+          const testCompile = await validateAndCompileLatex(safeAiLatex, [baseLatex, sanitizedText]);
+          if (testCompile.success) {
+            updatedLatex = safeAiLatex;
+            compileResult = testCompile;
           }
         }
       } catch (aiErr) {

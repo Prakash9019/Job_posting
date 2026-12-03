@@ -203,7 +203,11 @@ To test the entire workflow (from AI screenshot analysis and email draft generat
 Open your [.env](file:///e:/Job_posting/.env) file and add the following:
 
 ```env
-# 1. Google Gemini API Key (Required for AI screenshot analysis & email generation)
+# 1. OpenRouter API Key (Primary AI provider for screenshot analysis, ATS & email generation)
+# Get an API key at: https://openrouter.ai/keys
+OPENROUTER_API_KEY="sk-or-v1-..."
+
+# 2. Google Gemini API Key (Automatic Fallback if OpenRouter is unavailable or out of credits)
 # Get a free API key at: https://aistudio.google.com/
 GEMINI_API_KEY="AIzaSy..."
 
@@ -280,7 +284,11 @@ In your Vercel Project Settings > **Environment Variables**, configure:
 | `DATABASE_URL` | `postgresql://user:pass@host/db?sslmode=require` | Your PostgreSQL connection URI |
 | `STORAGE_PROVIDER` | `blob` | Switches storage to private Vercel Blob |
 | `BLOB_READ_WRITE_TOKEN` | Automatically injected by Vercel | Used by `@vercel/blob` SDK |
-| `GEMINI_API_KEY` | `AIzaSy...` | From [Google AI Studio](https://aistudio.google.com/) |
+| `OPENROUTER_API_KEY` | `sk-or-v1-...` | Primary AI key from [OpenRouter](https://openrouter.ai/keys) |
+| `OPENROUTER_ATS_MODEL` | `google/gemini-2.5-pro-preview` | Primary OpenRouter model for ATS audits |
+| `OPENROUTER_EXTRACTION_MODEL` | `google/gemini-2.5-pro-preview` | Primary OpenRouter model for OCR & screenshot extraction |
+| `OPENROUTER_EMAIL_MODEL` | `google/gemini-3.5-flash` | Primary OpenRouter model for cold email writing |
+| `GEMINI_API_KEY` | `AIzaSy...` | Automatic fallback from [Google AI Studio](https://aistudio.google.com/) |
 | `GEMINI_ATS_MODEL` | `gemini-2.5-flash` | Optimized model for ATS audits |
 | `GEMINI_EXTRACTION_MODEL` | `gemini-3.8-flash` | Optimized for OCR & screenshot extraction |
 | `GEMINI_EMAIL_MODEL` | `gemini-3.8-flash` | Optimized for personalized cold email writing |

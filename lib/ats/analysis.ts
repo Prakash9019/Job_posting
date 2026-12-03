@@ -1,5 +1,5 @@
-import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
+import { generateAiCompletion, hasConfiguredAiProvider } from "@/lib/ai/provider";
 import { resumeLines, scoreResume, extractRequirementsFromJobText, Requirement } from "./scoring";
 
 export const GrammarSpellingIssueSchema = z.object({
@@ -184,18 +184,12 @@ Your task is to audit the provided [RESUME_TEXT] (and optional [JOB_DESCRIPTION_
 `;
 
 export async function analyzeResume(resumeText: string, jobText: string) {
-  if (!process.env.GEMINI_API_KEY) throw new Error("Configure GEMINI_API_KEY to run ATS analysis.");
+  if (!hasConfiguredAiProvider()) {
+    throw new Error("Configure OPENROUTER_API_KEY or GEMINI_API_KEY to run ATS analysis.");
+  }
 
-  const candidateModels = Array.from(new Set([
-    process.env.GEMINI_ATS_MODEL,
-    "gemini-2.5-pro",   // Best reasoning for JD analysis and bullet rewrites
-    "gemini-2.5-flash", // Fast fallback
-  ].filter(Boolean))) as string[];
-
-  const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY, httpOptions: { timeout: 120000 } });
-  let lastError: Error | null = null;
   let responseText = "";
-  let resolvedModel = candidateModels[0];
+  let resolvedModel = "openrouter";
 
   const lines = resumeLines(resumeText);
 
@@ -287,36 +281,29 @@ export async function analyzeResume(resumeText: string, jobText: string) {
     ...(jobText ? ["[JOB_DESCRIPTION_TEXT]:", jobText] : ["[JOB_DESCRIPTION_TEXT]: Not provided. Skip jd_skills_alignment and set jd_keyword_match_score to null."]),
   ].join("\n");
 
-  for (const model of candidateModels) {
-    try {
-      const result = await ai.models.generateContent({
-        model,
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: userPrompt }],
-          },
-        ],
-        config: {
-          systemInstruction: UNIFIED_ATS_SYSTEM_INSTRUCTION,
-          responseMimeType: "application/json",
-          temperature: 0,
-        },
-      });
-
-      responseText = result.text?.trim() || "";
-      if (responseText) {
-        resolvedModel = model;
-        break;
-      }
-    } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
-      console.warn(`ATS analysis failed with model ${model}, trying next:`, lastError.message);
-    }
-  }
-
-  if (!responseText) {
-    throw new Error(`ATS analysis could not complete: ${lastError?.message || "Unknown error"}`);
+  try {
+    const aiResult = await generateAiCompletion({
+      task: "ats",
+      label: "ATS analysis",
+      systemInstruction: UNIFIED_ATS_SYSTEM_INSTRUCTION,
+      prompt: userPrompt,
+      responseMimeType: "application/json",
+      temperature: 0,
+      timeoutMs: 120000,
+      validateResponse: (txt) => {
+        const cleaned = txt.replace(/^```(?:json)?\s*/i, "").replace(/```$/i, "").trim();
+        try {
+          JSON.parse(cleaned);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    });
+    responseText = aiResult.text;
+    resolvedModel = `${aiResult.provider}:${aiResult.model}`;
+  } catch (err) {
+    throw new Error(`ATS analysis could not complete: ${err instanceof Error ? err.message : String(err)}`);
   }
 
   const cleanedJson = responseText
