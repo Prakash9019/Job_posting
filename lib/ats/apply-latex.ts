@@ -12,6 +12,7 @@ import {
   type CanonicalResume,
 } from "./tailor";
 import { extractRequirementsFromJobText } from "./scoring";
+import { parseBalancedBraces } from "./latex-text";
 import type { UnifiedATSAudit } from "./analysis";
 import {
   extractHyperlinksFromLatex,
@@ -44,6 +45,48 @@ export interface ApplyLatexResult {
     expectedCount: number;
     report: string;
   };
+}
+
+/**
+ * Extracts the relevant TeX error lines (`! ...`, `l.<num>`) instead of only the TeX banner header.
+ */
+export function extractLatexErrorSnippet(fullLog: string, maxLen = 3000): string {
+  if (!fullLog) return "";
+  const lines = fullLog.split(/\r?\n/);
+  const errIdx = lines.findIndex(
+    (l) =>
+      /^!\s+|^l\.\d+/.test(l) ||
+      /Undefined control sequence|Emergency stop|Too many \}|Missing \\begin\{document\}|Fatal error|Lonely \\item/i.test(
+        l
+      )
+  );
+  if (errIdx !== -1) {
+    const snippet = lines.slice(Math.max(0, errIdx - 2)).join("\n");
+    return snippet.length > maxLen ? snippet.slice(0, maxLen) : snippet;
+  }
+  return fullLog.length > maxLen ? fullLog.slice(-maxLen) : fullLog;
+}
+
+/**
+ * Replaces the full balanced `{...}` definition of a `\newcommand` or `\renewcommand` without
+ * leaving trailing closing braces or multiline fragments behind in the preamble.
+ */
+function replaceNewCommandDefinition(
+  doc: string,
+  macroName: string,
+  replacement: string
+): { doc: string; replaced: boolean } {
+  const escapedName = macroName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(
+    `\\\\(?:re)?newcommand\\s*\\{\\\\${escapedName}\\}(?:\\s*\\[\\d+\\])?\\s*\\{`
+  );
+  const match = pattern.exec(doc);
+  if (!match) return { doc, replaced: false };
+  const openBraceIdx = match.index + match[0].length - 1;
+  const parsed = parseBalancedBraces(doc, openBraceIdx);
+  if (!parsed) return { doc, replaced: false };
+  const updated = doc.slice(0, match.index) + replacement + doc.slice(parsed.endIndex);
+  return { doc: updated, replaced: true };
 }
 
 /**
@@ -137,7 +180,10 @@ export function optimizeLatexGeometryForOnePage(
     doc = doc.replace(/(\\titleformat[^\n]*\n)/, `$1${targetSpacing}\n`);
   }
 
-  // 7. Inject or replace setlist safely across full line
+  // 7. Inject or replace setlist safely across full line (and ensure enumitem is loaded)
+  if (!doc.includes("{enumitem}") && doc.includes("\\begin{document}")) {
+    doc = doc.replace("\\begin{document}", "\\usepackage{enumitem}\n\\begin{document}");
+  }
   if (doc.includes("\\setlist[itemize]")) {
     doc = doc.replace(/\\setlist\[itemize\][^\n]*/, targetSetlist);
   } else if (doc.includes("\\begin{document}")) {
@@ -156,31 +202,32 @@ export function optimizeLatexGeometryForOnePage(
     doc = doc.replace("\\begin{document}", "\\raggedbottom\n\\begin{document}");
   }
 
-  // 10. Replace itemize macro definitions FIRST before touching body \begin{itemize}
+  // 10. Replace heading & itemize macro definitions using balanced brace parsing (no orphaned braces!)
   const itemsepVal = words < 450 && lines < 45 ? "1pt" : "0.6pt";
   const topsepVal = words < 450 && lines < 45 ? "1pt" : "1.0pt";
-  doc = doc.replace(
-    /\\newcommand\{\\resumeItemListStart\}[^\n]*\n?/,
-    `\\newcommand{\\resumeItemListStart}{\\begin{itemize}[leftmargin=1.2em, itemsep=${itemsepVal}, parsep=0pt, topsep=${topsepVal}, partopsep=0pt, label=\\textbullet]}\n`
-  );
-  doc = doc.replace(
-    /\\newcommand\{\\resumeSubHeadingListStart\}[^\n]*\n?/,
-    `\\newcommand{\\resumeSubHeadingListStart}{}\n`
-  );
-  doc = doc.replace(
-    /\\newcommand\{\\resumeSubHeadingListEnd\}[^\n]*\n?/,
-    `\\newcommand{\\resumeSubHeadingListEnd}{}\n`
-  );
-  doc = doc.replace(
-    /\\newcommand\{\\resumeItemListEnd\}[^\n]*\n?/,
-    `\\newcommand{\\resumeItemListEnd}{\\end{itemize}}\n`
-  );
+  doc = replaceNewCommandDefinition(
+    doc,
+    "resumeItemListStart",
+    `\\newcommand{\\resumeItemListStart}{\\begin{itemize}[leftmargin=1.2em, itemsep=${itemsepVal}, parsep=0pt, topsep=${topsepVal}, partopsep=0pt, label=\\textbullet]}`
+  ).doc;
+  doc = replaceNewCommandDefinition(
+    doc,
+    "resumeItemListEnd",
+    `\\newcommand{\\resumeItemListEnd}{\\end{itemize}}`
+  ).doc;
 
-  // Now replace body \begin{itemize} safely
-  doc = doc.replace(
-    /(?<!\\newcommand\{[a-zA-Z]+\}\{)\\begin\{itemize\}(?:\[[^\]]*\])?/g,
-    `\\begin{itemize}[leftmargin=1.2em, itemsep=${itemsepVal}, parsep=0pt, topsep=${topsepVal}, partopsep=0pt, label=\\textbullet]`
-  );
+  // Now replace body \begin{itemize} safely (only inside document body, never inside preamble \newcommand)
+  const docSplitIdx = doc.indexOf("\\begin{document}");
+  if (docSplitIdx !== -1) {
+    const head = doc.slice(0, docSplitIdx);
+    const tail = doc
+      .slice(docSplitIdx)
+      .replace(
+        /\\begin\{itemize\}(?:\[[^\]]*\])?/g,
+        `\\begin{itemize}[leftmargin=1.2em, itemsep=${itemsepVal}, parsep=0pt, topsep=${topsepVal}, partopsep=0pt, label=\\textbullet]`
+      );
+    doc = head + tail;
+  }
 
   // 11. Clean any C++ math mode
   doc = doc.replace(/\$C\+\+\$/g, "C++").replace(/\\\$C\+\+\\\$/g, "C++");
@@ -189,51 +236,38 @@ export function optimizeLatexGeometryForOnePage(
   doc = doc.replace(/\\vspace\{\d+pt\}\s*\\section/g, "\\section");
 
   // 12. Surgical spacing (job-title rows): #1=JobTitle(bold) #2=Location #3=Company #4=Date
-  if (/\\newcommand\{\\resumeSubheading\}\[4\]\{[\s\S]*?\\end\{tabular\*\}[\s\S]*?\\nopagebreak\[\d\]\s*\}/.test(doc)) {
-    doc = doc.replace(
-      /\\newcommand\{\\resumeSubheading\}\[4\]\{[\s\S]*?\\end\{tabular\*\}[\s\S]*?\\nopagebreak\[\d\]\s*\}/,
-      `\\newcommand{\\resumeSubheading}[4]{
+  const subheadingReplacement = `\\newcommand{\\resumeSubheading}[4]{
   \\vspace{${subheadingVspace}}\\nopagebreak[3]
   \\begin{tabular*}{1.0\\textwidth}[t]{l@{\\extracolsep{\\fill}}r}
     \\textbf{#1} & \\textit{\\small #2} \\\\[-1pt]
     {\\small #3} & \\textit{\\small #4}
   \\end{tabular*}\\vspace{1.5pt}\\nopagebreak[4]
-}`
-    );
-  } else {
-    doc = doc.replace(
-      /\\newcommand\{\\resumeSubheading\}\[4\]\{[\s\S]*?\\end\{tabular\*\}[^\n]*\}/,
-      `\\newcommand{\\resumeSubheading}[4]{
-  \\vspace{${subheadingVspace}}\\nopagebreak[3]
-  \\begin{tabular*}{1.0\\textwidth}[t]{l@{\\extracolsep{\\fill}}r}
-    \\textbf{#1} & \\textit{\\small #2} \\\\[-1pt]
-    {\\small #3} & \\textit{\\small #4}
-  \\end{tabular*}\\vspace{1.5pt}\\nopagebreak[4]
-}`
-    );
-  }
+}`;
+  const subheadingRes = replaceNewCommandDefinition(doc, "resumeSubheading", subheadingReplacement);
+  doc = subheadingRes.doc;
 
   // 13. Surgical spacing: Exactly \vspace{subheadingVspace} before project headings in \resumeProjectHeading
-  if (/\\newcommand\{\\resumeProjectHeading\}\[2\]\{[\s\S]*?\\end\{tabular\*\}[\s\S]*?\\nopagebreak\[\d\]\s*\}/.test(doc)) {
-    doc = doc.replace(
-      /\\newcommand\{\\resumeProjectHeading\}\[2\]\{[\s\S]*?\\end\{tabular\*\}[\s\S]*?\\nopagebreak\[\d\]\s*\}/,
-      `\\newcommand{\\resumeProjectHeading}[2]{
+  const projectHeadingReplacement = `\\newcommand{\\resumeProjectHeading}[2]{
   \\vspace{${subheadingVspace}}\\nopagebreak[3]
   \\begin{tabular*}{1.0\\textwidth}[t]{l@{\\extracolsep{\\fill}}r}
     #1 & \\textit{\\small #2}
   \\end{tabular*}\\vspace{1.5pt}\\nopagebreak[4]
-}`
-    );
-  } else {
-    doc = doc.replace(
-      /\\newcommand\{\\resumeProjectHeading\}\[2\]\{[\s\S]*?\\end\{tabular\*\}[^\n]*\}/,
-      `\\newcommand{\\resumeProjectHeading}[2]{
-  \\vspace{${subheadingVspace}}\\nopagebreak[3]
-  \\begin{tabular*}{1.0\\textwidth}[t]{l@{\\extracolsep{\\fill}}r}
-    #1 & \\textit{\\small #2}
-  \\end{tabular*}\\vspace{1.5pt}\\nopagebreak[4]
-}`
-    );
+}`;
+  const projectHeadingRes = replaceNewCommandDefinition(doc, "resumeProjectHeading", projectHeadingReplacement);
+  doc = projectHeadingRes.doc;
+
+  // Only flatten \resumeSubHeadingListStart/End if \resumeSubheading/\resumeProjectHeading were normalized to non-\item tabular*
+  if (subheadingRes.replaced || projectHeadingRes.replaced) {
+    doc = replaceNewCommandDefinition(
+      doc,
+      "resumeSubHeadingListStart",
+      `\\newcommand{\\resumeSubHeadingListStart}{}`
+    ).doc;
+    doc = replaceNewCommandDefinition(
+      doc,
+      "resumeSubHeadingListEnd",
+      `\\newcommand{\\resumeSubHeadingListEnd}{}`
+    ).doc;
   }
 
   // 14. Surgical spacing & hierarchy: Exactly \vspace{subprojectVspace} before subproject headings and \vspace{1pt} after
@@ -302,8 +336,11 @@ export async function validateAndCompileLatex(
     }
   }
   let safeLatex = ensureAllHrefsPreservedInLatex(latexCode, additionalSources);
-  // Ensure pdfgentounicode doesn't crash non-pdflatex engines like XeTeX
-  safeLatex = safeLatex.replace(/\\pdfgentounicode\s*=\s*1/g, "\\ifdefined\\pdfgentounicode \\pdfgentounicode=1 \\fi");
+  // Ensure pdfgentounicode doesn't crash non-pdflatex engines like XeTeX (without double-wrapping)
+  safeLatex = safeLatex.replace(
+    /(?<!\\ifdefined\\pdfgentounicode\s*)\\pdfgentounicode\s*=\s*1(?!\s*\\fi)/g,
+    "\\ifdefined\\pdfgentounicode \\pdfgentounicode=1 \\fi"
+  );
 
   async function compileWithEngine(engine: string) {
     for (let attempt = 1; attempt <= 3; attempt++) {
@@ -344,7 +381,7 @@ export async function validateAndCompileLatex(
       }
 
       const secondErr = fallback ? await fallback.text().catch(() => "") : "";
-      const log = (secondErr || firstErr).slice(0, 3000);
+      const log = extractLatexErrorSnippet(secondErr || firstErr);
       return {
         success: false,
         pdfBuffer: null,

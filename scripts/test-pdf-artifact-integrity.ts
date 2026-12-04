@@ -73,8 +73,44 @@ async function main() {
 
   // --- authorization: the compile/download endpoint rejects anonymous callers before doing any work ---
   const { POST } = await import("../app/api/ats/latex-pdf/route");
+  const { createSessionToken } = await import("../lib/auth/session");
   const res = await POST(new NextRequest("http://localhost/api/ats/latex-pdf", { method: "POST", body: JSON.stringify({ latexCode: "\\documentclass{article}\\begin{document}x\\end{document}" }) }));
   check("latex-pdf rejects an unauthenticated request with 401", res.status === 401, `status ${res.status}`);
+
+  // --- latex-pdf route regression: custom template with single/multiline macros + fallback + error log ---
+  const token = createSessionToken("user_a");
+  const mkAuthedReq = (body: unknown) =>
+    new NextRequest("http://localhost/api/ats/latex-pdf", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", cookie: `applypilot_session=${token}` },
+      body: JSON.stringify(body),
+    });
+
+  const lakshmiTex = fs.readFileSync(path.join(__dirname, "lakshmi_final.tex"), "utf8");
+  const resCustom = await POST(mkAuthedReq({ latexCode: lakshmiTex }));
+  check("latex-pdf compiles custom template without double-brace preamble corruption", resCustom.status === 200, `status ${resCustom.status}`);
+
+  const resFallback = await POST(
+    mkAuthedReq({
+      latexCode: "\\documentclass{article}\\begin{document}\\brokenUndefinedMacro\\end{document}",
+      resumeText: text,
+    })
+  );
+  check(
+    "latex-pdf falls back to canonical 1-page ATS PDF when custom template fails and resumeText is supplied",
+    resFallback.status === 200 && resFallback.headers.get("X-Latex-Fallback") === "canonical-1page",
+    `status ${resFallback.status}`
+  );
+
+  const resErr = await POST(
+    mkAuthedReq({ latexCode: "\\documentclass{article}\\begin{document}\\brokenUndefinedMacro\\end{document}" })
+  );
+  const errBody = await resErr.json();
+  check(
+    "latex-pdf returns 422 with real TeX error lines when broken LaTeX has no resumeText",
+    resErr.status === 422 && /Undefined control sequence/i.test(String(errBody?.log || "")),
+    `status ${resErr.status}, log: ${String(errBody?.log || "").slice(0, 160)}`
+  );
 
   console.log(failures ? `\n${failures} check(s) FAILED` : "\nAll artifact-integrity checks passed");
   process.exit(failures ? 1 : 0);

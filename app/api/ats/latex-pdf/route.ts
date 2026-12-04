@@ -7,7 +7,7 @@ try {
 } catch {}
 import { NextRequest, NextResponse } from "next/server";
 import { getCandidateFilename, generateATSLatex } from "@/lib/ats/tailor";
-import { optimizeLatexGeometryForOnePage } from "@/lib/ats/apply-latex";
+import { optimizeLatexGeometryForOnePage, extractLatexErrorSnippet } from "@/lib/ats/apply-latex";
 import { requireUser, AuthError } from "@/lib/auth/authorization";
 import { validatePdfArtifact } from "@/lib/ats/pdf-artifact";
 import {
@@ -33,8 +33,11 @@ export async function POST(req: NextRequest) {
     const linkSources = [body?.originalLatex, body?.resumeText, body?.markdownText].filter(Boolean) as string[];
     let latexCode = ensureAllHrefsPreservedInLatex(rawLatexCode, linkSources);
     latexCode = optimizeLatexGeometryForOnePage(latexCode);
-    // Ensure pdfgentounicode is safely guarded for engines like XeTeX
-    latexCode = latexCode.replace(/\\pdfgentounicode\s*=\s*1/g, "\\ifdefined\\pdfgentounicode \\pdfgentounicode=1 \\fi");
+    // Ensure pdfgentounicode is safely guarded for engines like XeTeX (without double-wrapping)
+    latexCode = latexCode.replace(
+      /(?<!\\ifdefined\\pdfgentounicode\s*)\\pdfgentounicode\s*=\s*1(?!\s*\\fi)/g,
+      "\\ifdefined\\pdfgentounicode \\pdfgentounicode=1 \\fi"
+    );
 
     const downloadFilename =
       body?.filename ||
@@ -67,6 +70,8 @@ export async function POST(req: NextRequest) {
       return null;
     }
 
+    let fallbackUsed = false;
+
     // First attempt with pdflatex
     let response = await compile("pdflatex", latexCode).catch(() => null);
     let contentType = response ? (response.headers.get("content-type") || "") : "";
@@ -88,14 +93,20 @@ export async function POST(req: NextRequest) {
 
         // Tertiary attempt: Auto-heal missing essential packages or escapes in user's custom LaTeX
         let healedCode = latexCode;
-        if (healedCode.includes("\\href") && !healedCode.includes("{hyperref}")) {
+        if (healedCode.includes("\\href") && !healedCode.includes("{hyperref}") && healedCode.includes("\\begin{document}")) {
           healedCode = healedCode.replace("\\begin{document}", "\\usepackage[hidelinks]{hyperref}\n\\begin{document}");
         }
-        if ((healedCode.includes("\\underline") || healedCode.includes("\\uline")) && !healedCode.includes("{ulem}")) {
+        if ((healedCode.includes("\\underline") || healedCode.includes("\\uline")) && !healedCode.includes("{ulem}") && healedCode.includes("\\begin{document}")) {
           healedCode = healedCode.replace("\\begin{document}", "\\usepackage[normalem]{ulem}\n\\begin{document}");
         }
-        if (healedCode.includes("\\textbullet") && !healedCode.includes("{textcomp}")) {
+        if (healedCode.includes("\\textbullet") && !healedCode.includes("{textcomp}") && healedCode.includes("\\begin{document}")) {
           healedCode = healedCode.replace("\\begin{document}", "\\usepackage{textcomp}\n\\begin{document}");
+        }
+        if (healedCode.includes("\\setlist") && !healedCode.includes("{enumitem}") && healedCode.includes("\\begin{document}")) {
+          healedCode = healedCode.replace("\\begin{document}", "\\usepackage{enumitem}\n\\begin{document}");
+        }
+        if ((healedCode.includes("\\titleformat") || healedCode.includes("\\titlespacing")) && !healedCode.includes("{titlesec}") && healedCode.includes("\\begin{document}")) {
+          healedCode = healedCode.replace("\\begin{document}", "\\usepackage{titlesec}\n\\begin{document}");
         }
         if (!healedCode.includes("\\raggedbottom") && healedCode.includes("\\begin{document}")) {
           healedCode = healedCode.replace("\\begin{document}", "\\raggedbottom\n\\begin{document}");
@@ -106,18 +117,45 @@ export async function POST(req: NextRequest) {
           if (healedRes && healedRes.ok && (healedRes.headers.get("content-type") || "").includes("pdf")) {
             response = healedRes;
             contentType = healedRes.headers.get("content-type") || "";
+            latexCode = healedCode;
           }
         }
       }
     }
 
+    // Quaternary fallback: if custom/saved LaTeX cannot compile on TeXLive, regenerate clean 1-page ATS LaTeX from resumeText
+    if (
+      (!response || !response.ok || !contentType.includes("pdf")) &&
+      body?.strict !== true &&
+      typeof body?.resumeText === "string" &&
+      body.resumeText.trim().length >= 100
+    ) {
+      try {
+        console.warn("[LaTeX PDF Route] Custom LaTeX failed; compiling canonical 1-page ATS fallback from resumeText.");
+        const canonicalTex = ensureAllHrefsPreservedInLatex(
+          generateATSLatex(body.resumeText, { originalLatex: body?.originalLatex }),
+          linkSources
+        );
+        const canonicalRes = await compile("pdflatex", canonicalTex).catch(() => null);
+        if (canonicalRes && canonicalRes.ok && (canonicalRes.headers.get("content-type") || "").includes("pdf")) {
+          response = canonicalRes;
+          contentType = canonicalRes.headers.get("content-type") || "";
+          latexCode = canonicalTex;
+          fallbackUsed = true;
+        }
+      } catch (fallbackErr) {
+        console.warn("[LaTeX PDF Route] Canonical ATS fallback failed:", fallbackErr);
+      }
+    }
+
     if (!response || !response.ok || !contentType.includes("pdf")) {
-      const logSnippet = (secondErrText || firstErrText || "LaTeX compilation failed to produce a valid PDF.").slice(0, 3000);
+      const rawLog = firstErrText || secondErrText || "LaTeX compilation failed to produce a valid PDF.";
+      const logSnippet = extractLatexErrorSnippet(rawLog, 3000);
       console.error("[LaTeX PDF Route] Compilation failed or produced invalid response:", {
         hasResponse: !!response,
         responseStatus: response?.status,
         contentType,
-        errorSnippet: logSnippet.slice(0, 300),
+        errorSnippet: logSnippet.slice(0, 600),
       });
       return NextResponse.json(
         {
@@ -207,6 +245,7 @@ export async function POST(req: NextRequest) {
         "Content-Length": String(pdfBuffer.byteLength),
         "X-Hyperlinks-Validated": linkValidationHeader,
         "X-Content-SHA256": structure.sha256,
+        ...(fallbackUsed ? { "X-Latex-Fallback": "canonical-1page" } : {}),
         "Cache-Control": "private, no-store",
       },
     });
