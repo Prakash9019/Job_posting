@@ -8,6 +8,25 @@ import { normalizeWrappedBullets } from "@/lib/ats/scoring";
 import { getCandidateFilename } from "@/lib/ats/tailor";
 import { generateResumePdfFromText } from "@/lib/ats/pdf-artifact";
 
+async function ensureUniqueResumeFileName(userId: string, desiredName: string): Promise<string> {
+  const existing = await prisma.resume.findMany({
+    where: { userId },
+    select: { fileName: true },
+  });
+  const used = new Set(existing.map((r) => r.fileName.toLowerCase()));
+  if (!used.has(desiredName.toLowerCase())) {
+    return desiredName;
+  }
+  const dotIdx = desiredName.lastIndexOf(".");
+  const base = dotIdx > 0 ? desiredName.slice(0, dotIdx) : desiredName;
+  const ext = dotIdx > 0 ? desiredName.slice(dotIdx) : "";
+  let counter = 2;
+  while (used.has(`${base} (${counter})${ext}`.toLowerCase())) {
+    counter++;
+  }
+  return `${base} (${counter})${ext}`;
+}
+
 export async function GET(req: NextRequest) {
   try {
     const { userId } = requireUser(req);
@@ -131,13 +150,17 @@ export async function POST(req: NextRequest) {
           if (generated.ok && generated.pages === 1) {
             finalBuffer = generated.buffer;
             finalMimeType = "application/pdf";
-            finalFileName = getCandidateFilename(extractedText, undefined, "pdf");
+            finalFileName = originalName.toLowerCase().endsWith(".pdf")
+              ? originalName
+              : `${originalName.replace(/\.[^.]+$/, "")}.pdf`;
           }
         } catch (genErr) {
           console.warn("Could not auto-generate 1-page PDF on upload, using original file:", genErr);
         }
       }
     }
+
+    finalFileName = await ensureUniqueResumeFileName(userId, finalFileName);
 
     // Save to private storage strictly partitioned by user
     const storageKey = `resumes/${userId}/${Date.now()}-${finalFileName.replace(/[^a-zA-Z0-9._-]/g, "_")}`;

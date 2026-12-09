@@ -55,20 +55,20 @@ async function runTests() {
     console.log("✅ [PASS] Placeholder vs live API key detection works cleanly.");
 
     // --- Test 2: Model slug mapping & task resolution ---
-    assert.strictEqual(toOpenRouterModelId("gemini-2.5-pro"), "google/gemini-2.5-pro-preview");
+    assert.strictEqual(toOpenRouterModelId("gemini-2.5-pro"), "google/gemini-3.8-flash");
     assert.strictEqual(toOpenRouterModelId("gemini-3.5-flash"), "google/gemini-3.5-flash");
     assert.strictEqual(toOpenRouterModelId("anthropic/claude-sonnet-5.5"), "anthropic/claude-sonnet-5.5");
 
-    process.env.OPENROUTER_ATS_MODEL = "google/gemini-2.5-pro-preview";
+    process.env.OPENROUTER_ATS_MODEL = "google/gemini-3.8-flash";
     process.env.OPENROUTER_EMAIL_MODEL = "google/gemini-3.5-flash";
     const atsModels = resolveOpenRouterModels("ats");
     const emailModels = resolveOpenRouterModels("email");
-    assert.strictEqual(atsModels[0], "google/gemini-2.5-pro-preview");
+    assert.strictEqual(atsModels[0], "google/gemini-3.8-flash");
     assert.strictEqual(emailModels[0], "google/gemini-3.5-flash");
 
     process.env.GEMINI_ATS_MODEL = "gemini-2.5-pro";
     const gemFallback = resolveGeminiFallbackModels("ats");
-    assert.strictEqual(gemFallback[0], "gemini-2.5-pro");
+    assert.strictEqual(gemFallback[0], "gemini-3.8-flash");
     console.log("✅ [PASS] Task-specific OpenRouter & Gemini model resolution verified.");
 
     // --- Test 3: OpenRouter called FIRST as primary (text & multimodal) ---
@@ -119,7 +119,7 @@ async function runTests() {
 
     process.env.OPENROUTER_API_KEY = "sk-or-v1-live-test";
     process.env.GEMINI_API_KEY = "AIzaSyTestFallbackKey";
-    process.env.OPENROUTER_EXTRACTION_MODEL = "google/gemini-2.5-pro-preview";
+    process.env.OPENROUTER_EXTRACTION_MODEL = "google/gemini-3.8-flash";
 
     const fakePng = Buffer.from("fake-png-bytes");
     const extracted = await extractFromScreenshot(fakePng, "image/png");
@@ -127,7 +127,7 @@ async function runTests() {
     assert.strictEqual(extracted.companyName, "Acme Cloud");
     assert.strictEqual(extracted.recipientEmail, "jobs@acmecloud.io");
     assert.strictEqual(lastOpenRouterHeaders?.Authorization, "Bearer sk-or-v1-live-test");
-    assert.strictEqual(lastOpenRouterBody?.model, "google/gemini-2.5-pro-preview");
+    assert.strictEqual(lastOpenRouterBody?.model, "google/gemini-3.8-flash");
     assert.deepStrictEqual(lastOpenRouterBody?.response_format, { type: "json_object" });
     assert.ok(typeof lastOpenRouterBody?.max_tokens === "number" && (lastOpenRouterBody.max_tokens as number) <= 4096);
 

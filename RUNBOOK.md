@@ -285,11 +285,11 @@ In your Vercel Project Settings > **Environment Variables**, configure:
 | `STORAGE_PROVIDER` | `blob` | Switches storage to private Vercel Blob |
 | `BLOB_READ_WRITE_TOKEN` | Automatically injected by Vercel | Used by `@vercel/blob` SDK |
 | `OPENROUTER_API_KEY` | `sk-or-v1-...` | Primary AI key from [OpenRouter](https://openrouter.ai/keys) |
-| `OPENROUTER_ATS_MODEL` | `google/gemini-2.5-pro-preview` | Primary OpenRouter model for ATS audits |
-| `OPENROUTER_EXTRACTION_MODEL` | `google/gemini-2.5-pro-preview` | Primary OpenRouter model for OCR & screenshot extraction |
+| `OPENROUTER_ATS_MODEL` | `google/gemini-3.8-flash` | Primary OpenRouter model for ATS audits |
+| `OPENROUTER_EXTRACTION_MODEL` | `google/gemini-3.8-flash` | Primary OpenRouter model for OCR & screenshot extraction |
 | `OPENROUTER_EMAIL_MODEL` | `google/gemini-3.5-flash` | Primary OpenRouter model for cold email writing |
 | `GEMINI_API_KEY` | `AIzaSy...` | Automatic fallback from [Google AI Studio](https://aistudio.google.com/) |
-| `GEMINI_ATS_MODEL` | `gemini-2.5-flash` | Optimized model for ATS audits |
+| `GEMINI_ATS_MODEL` | `gemini-3.8-flash` | Optimized model for ATS audits |
 | `GEMINI_EXTRACTION_MODEL` | `gemini-3.8-flash` | Optimized for OCR & screenshot extraction |
 | `GEMINI_EMAIL_MODEL` | `gemini-3.8-flash` | Optimized for personalized cold email writing |
 | `NEXT_PUBLIC_APP_URL` | `https://your-project.vercel.app` | Your Vercel production domain |

@@ -202,7 +202,16 @@ export async function extractJobDetailsFromText(
       .trim();
 
     const rawParsed = JSON.parse(cleanedJson);
-    return applyJobIdentityRules(GeminiExtractionSchema.parse(rawParsed));
+    const parsed = applyJobIdentityRules(GeminiExtractionSchema.parse(rawParsed));
+    if (!parsed.jobTitle && (parsed.inferredRoleTitle || parsed.jobDescription)) {
+      const family = detectRoleFamily(null, parsed.jobDescription || "");
+      const inferred = parsed.inferredRoleTitle?.trim() || (family !== "generic" ? ROLE_PROFILES[family].label : "");
+      if (inferred) {
+        parsed.jobTitle = inferred;
+        parsed.inferredRoleTitle = inferred;
+      }
+    }
+    return parsed;
   } catch (error: unknown) {
     console.error("AI Text Extraction Error:", error);
 

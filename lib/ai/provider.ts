@@ -91,6 +91,18 @@ export function isTransientAiError(err: unknown): boolean {
   );
 }
 
+export function isDailyQuotaExhaustedError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/GenerateRequestsPerDay|PerDayPerProject|daily.*quota|quota.*per.*day/i.test(msg)) {
+    return true;
+  }
+  const retryMatch = msg.match(/retryDelay["']?\s*:\s*["']?(\d+)s/i);
+  if (retryMatch && parseInt(retryMatch[1], 10) >= 60) {
+    return true;
+  }
+  return false;
+}
+
 function isNonRetriableOpenRouterBillingOrAuthError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return /\b(401|402|403)\b|insufficient credits|more credits|invalid.*api key|unauthorized|payment required/i.test(
@@ -99,18 +111,37 @@ function isNonRetriableOpenRouterBillingOrAuthError(err: unknown): boolean {
 }
 
 /**
- * Maps a Gemini model name (or already-qualified OpenRouter slug) to the corresponding OpenRouter model slug.
+ * Maps a Gemini model name (or already-qualified OpenRouter slug) to the corresponding OpenRouter model slug,
+ * automatically upgrading retired Gemini 2.0/2.5 model IDs.
  */
 export function toOpenRouterModelId(model: string): string {
   const trimmed = model.trim();
-  if (!trimmed) return "google/gemini-2.5-pro-preview";
-  if (trimmed.includes("/")) return trimmed;
+  if (!trimmed) return "google/gemini-3.8-flash";
 
   const normalized = trimmed.toLowerCase();
-  if (normalized === "gemini-2.5-pro") return "google/gemini-2.5-pro-preview";
-  if (normalized === "gemini-2.5-flash") return "google/gemini-3.5-flash";
-  if (normalized === "gemini-2.0-flash") return "google/gemini-2.5-flash-lite";
+  if (
+    normalized === "gemini-2.5-pro" ||
+    normalized === "google/gemini-2.5-pro" ||
+    normalized === "google/gemini-2.5-pro-preview"
+  ) {
+    return "google/gemini-3.8-flash";
+  }
+  if (normalized === "gemini-2.5-flash" || normalized === "google/gemini-2.5-flash") {
+    return "google/gemini-3.5-flash";
+  }
+  if (normalized === "gemini-2.0-flash" || normalized === "google/gemini-2.0-flash") {
+    return "google/gemini-3.5-flash-lite";
+  }
+  if (trimmed.includes("/")) return trimmed;
   return `google/${trimmed}`;
+}
+
+function normalizeGeminiModelId(model: string): string {
+  const stripped = model.replace(/^google\//i, "").trim();
+  const lower = stripped.toLowerCase();
+  if (lower === "gemini-2.5-pro") return "gemini-3.8-flash";
+  if (lower === "gemini-2.5-flash" || lower === "gemini-2.0-flash") return "gemini-3.5-flash-lite";
+  return stripped;
 }
 
 /** Resolves ordered OpenRouter candidate models for the given task. */
@@ -123,10 +154,10 @@ export function resolveOpenRouterModels(task: AiTask, explicit?: string[]): stri
   };
 
   const defaultsByTask: Record<AiTask, string[]> = {
-    extraction: ["google/gemini-2.5-pro-preview", "google/gemini-3.5-flash"],
-    email: ["google/gemini-3.5-flash", "google/gemini-2.5-pro-preview"],
-    ats: ["google/gemini-2.5-pro-preview", "google/gemini-3.5-flash"],
-    latex: ["google/gemini-2.5-pro-preview", "google/gemini-3.5-flash"],
+    extraction: ["google/gemini-3.8-flash", "google/gemini-3.5-flash"],
+    email: ["google/gemini-3.5-flash", "google/gemini-3.8-flash"],
+    ats: ["google/gemini-3.8-flash", "google/gemini-3.5-flash"],
+    latex: ["google/gemini-3.8-flash", "google/gemini-3.5-flash"],
   };
 
   const rawList = [
@@ -150,10 +181,10 @@ export function resolveGeminiFallbackModels(task: AiTask, explicit?: string[]): 
   };
 
   const defaultsByTask: Record<AiTask, string[]> = {
-    extraction: ["gemini-2.5-pro", "gemini-2.5-flash"],
-    email: ["gemini-3.5-flash", "gemini-2.5-flash"],
-    ats: ["gemini-2.5-pro", "gemini-2.5-flash"],
-    latex: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"],
+    extraction: ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"],
+    email: ["gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
+    ats: ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash"],
+    latex: ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash"],
   };
 
   const rawList = [
@@ -163,7 +194,7 @@ export function resolveGeminiFallbackModels(task: AiTask, explicit?: string[]): 
     ...defaultsByTask[task],
   ].filter((m): m is string => Boolean(m && m.trim()));
 
-  return Array.from(new Set(rawList.map((m) => m.replace(/^google\//i, "").trim())));
+  return Array.from(new Set(rawList.map(normalizeGeminiModelId)));
 }
 
 export async function withAiRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
@@ -176,6 +207,7 @@ export async function withAiRetry<T>(label: string, fn: () => Promise<T>): Promi
       if (
         attempt === MAX_TRANSIENT_ATTEMPTS ||
         !isTransientAiError(err) ||
+        isDailyQuotaExhaustedError(err) ||
         isNonRetriableOpenRouterBillingOrAuthError(err)
       ) {
         break;

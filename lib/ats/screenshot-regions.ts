@@ -141,6 +141,9 @@ export function applyScreenshotRegionGuards<T extends RegionAwareExtraction>(ext
         const family = detectRoleFamily(null, `${postText} ${String(jobRegionText || out.jobDescription || "").match(/#[\p{L}\p{N}_]+/gu)?.join(" ") || ""}`);
         const inferred = claimedOk ? claimed : family !== "generic" ? ROLE_PROFILES[family].label : "";
         out.inferredRoleTitle = inferred || null;
+        if (inferred && !out.incompleteJobPost) {
+          out.jobTitle = inferred;
+        }
         notes.push(inferred ? `Job title is not stated in the screenshot; the role was inferred from the post content as "${inferred}". Please verify before sending` : "Job title is not visible and the role is not clear from the post, so the draft uses neutral wording (\"the open position\"). Please verify before sending");
       } else {
         out.inferredRoleTitle = null;
@@ -148,7 +151,7 @@ export function applyScreenshotRegionGuards<T extends RegionAwareExtraction>(ext
       }
     }
   }
-  if (out.jobTitle) out.inferredRoleTitle = null;
+  if (out.jobTitle && !out.titleUnknown) out.inferredRoleTitle = null;
 
   if (notes.length > 0) {
     out.manualReviewReason = [out.manualReviewReason, ...notes].filter(Boolean).join(" | ");

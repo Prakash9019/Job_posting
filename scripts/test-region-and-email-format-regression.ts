@@ -40,14 +40,14 @@ const base = {
 
 // 1a. Naive model output: the prominent course title was taken as the job title.
 const naive = applyScreenshotRegionGuards({ ...base, jobTitle: COURSE_TITLE, regions, jobPostText: JOB_TEXT, jobTitleEvidence: COURSE_TITLE });
-check(naive.jobTitle === null, `YouTube course title leaked as job title: ${naive.jobTitle}`);
+check(naive.jobTitle !== COURSE_TITLE, `YouTube course title leaked as job title: ${naive.jobTitle}`);
 check(naive.titleUnknown === true && !naive.incompleteJobPost, "substantive post without a visible title must stay usable (title unknown), not blocked");
-check(!!naive.inferredRoleTitle && naive.inferredRoleTitle !== COURSE_TITLE, `role must be inferred from the post content, got "${naive.inferredRoleTitle}"`);
+check(!!naive.inferredRoleTitle && naive.inferredRoleTitle !== COURSE_TITLE && naive.jobTitle === naive.inferredRoleTitle, `role must be inferred from the post content and used as jobTitle, got "${naive.inferredRoleTitle}" / "${naive.jobTitle}"`);
 check(/inferred from the post content/i.test(naive.manualReviewReason || ""), "review note must say the role was inferred");
-// Model-provided inference is used; a course title is never accepted as the inferred role.
+// Model-provided inference is used as jobTitle; a course title is never accepted as the inferred role.
 const aiPost = "Proficiency in Python and ML frameworks (TensorFlow, PyTorch). Knowledge of API design and integration patterns. Text processing and generation techniques. Makarba, Ahmedabad. Apply: careers@x.com #RAG #NLP #MachineLearning";
 const inf1 = applyScreenshotRegionGuards({ ...base, jobTitle: null, jobDescription: aiPost, inferredRoleTitle: "AI/ML Engineer", regions: [regions[1], { kind: "JOB_POST", description: "post", text: aiPost }], jobPostText: aiPost });
-check(inf1.inferredRoleTitle === "AI/ML Engineer" && inf1.jobTitle === null, "model-inferred role from post content must be kept, jobTitle stays null");
+check(inf1.inferredRoleTitle === "AI/ML Engineer" && inf1.jobTitle === "AI/ML Engineer", "model-inferred role from post content must be kept and used as jobTitle");
 const inf2 = applyScreenshotRegionGuards({ ...base, jobTitle: null, jobDescription: aiPost, inferredRoleTitle: COURSE_TITLE, regions: [regions[1], { kind: "JOB_POST", description: "post", text: aiPost }], jobPostText: aiPost });
 check(inf2.inferredRoleTitle !== COURSE_TITLE && !!inf2.inferredRoleTitle, `course title must not be accepted as inferred role: ${inf2.inferredRoleTitle}`);
 const inf3 = applyScreenshotRegionGuards({ ...base, jobTitle: "Backend Engineer", inferredRoleTitle: "AI Engineer", regions: [{ kind: "JOB_POST", description: "post", text: `Backend Engineer
@@ -72,7 +72,7 @@ check(both.jobTitle === "Forward Deployed Engineer", "title present in the job p
 
 // 1e. Invented title not visible anywhere in the post region.
 const invented = applyScreenshotRegionGuards({ ...base, jobTitle: "Principal Data Scientist", regions: goodRegions, jobPostText: JOB_TEXT });
-check(invented.jobTitle === null, "title absent from the job-post region must be discarded");
+check(invented.jobTitle !== "Principal Data Scientist", "title absent from the job-post region must be discarded");
 
 // 2. Other layouts
 const portalText = "Senior Backend Engineer\nAcme Inc - Remote\nAbout the role: build and operate payment APIs in Go and PostgreSQL, own services end to end, mentor engineers and on-call rotation.\nApply now";
@@ -103,7 +103,7 @@ check(!singleNoRegions.incompleteJobPost && singleNoRegions.jobTitle === "Backen
 const hashtagOnly = applyScreenshotRegionGuards({ ...base, jobTitle: "AIEngineer", regions: [{ kind: "JOB_POST", description: "post", text: `Looking for independent candidates. ${longJd}
 #Hiring #AIEngineer` }], jobPostText: `Looking for independent candidates. ${longJd}
 #Hiring #AIEngineer`, screenLayout: "SPLIT_SCREEN" });
-check(hashtagOnly.jobTitle === null && hashtagOnly.titleUnknown === true, "a hashtag must not ground a job title");
+check(hashtagOnly.jobTitle !== "AIEngineer" && hashtagOnly.titleUnknown === true, "a hashtag must not ground a job title");
 
 // 3. Email format. Candidate A (AI/FDE) and candidate B (full stack) share no data.
 const resumeA = {
