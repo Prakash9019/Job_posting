@@ -48,6 +48,18 @@ check(/inferred from the post content/i.test(naive.manualReviewReason || ""), "r
 const aiPost = "Proficiency in Python and ML frameworks (TensorFlow, PyTorch). Knowledge of API design and integration patterns. Text processing and generation techniques. Makarba, Ahmedabad. Apply: careers@x.com #RAG #NLP #MachineLearning";
 const inf1 = applyScreenshotRegionGuards({ ...base, jobTitle: null, jobDescription: aiPost, inferredRoleTitle: "AI/ML Engineer", regions: [regions[1], { kind: "JOB_POST", description: "post", text: aiPost }], jobPostText: aiPost });
 check(inf1.inferredRoleTitle === "AI/ML Engineer" && inf1.jobTitle === "AI/ML Engineer", "model-inferred role from post content must be kept and used as jobTitle");
+const withEmailNoTitle = applyScreenshotRegionGuards({
+  ...base,
+  recipientEmail: "careers@x.com",
+  jobTitle: null,
+  jobDescription: aiPost,
+  inferredRoleTitle: "AI/ML Engineer",
+  jobPostComplete: false,
+  manualReviewReason: "The post title is cut off at the top; role title inferred as AI/ML Engineer.",
+  regions: [{ kind: "JOB_POST", description: "post", text: aiPost }],
+  jobPostText: aiPost,
+});
+check(withEmailNoTitle.jobTitle === "AI/ML Engineer" && withEmailNoTitle.manualReviewReason === null && !withEmailNoTitle.incompleteJobPost, "when recipientEmail is present and title is inferred, do not send to manual review");
 const inf2 = applyScreenshotRegionGuards({ ...base, jobTitle: null, jobDescription: aiPost, inferredRoleTitle: COURSE_TITLE, regions: [regions[1], { kind: "JOB_POST", description: "post", text: aiPost }], jobPostText: aiPost });
 check(inf2.inferredRoleTitle !== COURSE_TITLE && !!inf2.inferredRoleTitle, `course title must not be accepted as inferred role: ${inf2.inferredRoleTitle}`);
 const inf3 = applyScreenshotRegionGuards({ ...base, jobTitle: "Backend Engineer", inferredRoleTitle: "AI Engineer", regions: [{ kind: "JOB_POST", description: "post", text: `Backend Engineer

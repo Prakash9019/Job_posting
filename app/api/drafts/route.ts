@@ -6,6 +6,7 @@ import { getReadableResumeText } from "@/lib/ai/resume";
 import { generateApplicationEmail, extractFromScreenshot, extractJobDetailsFromText } from "@/lib/ai/gemini";
 import { autoTailorResumeToJD } from "@/lib/ats/tailor";
 import { compileValidatedPdf } from "@/lib/ats/pdf-artifact";
+import { detectResumeSpecialty, selectBestResumeForJob } from "@/lib/ats/resume-selector";
 
 export async function GET(req: NextRequest) {
   try {
@@ -127,10 +128,18 @@ export async function POST(req: NextRequest) {
 
     let resume = requestedResumeId
       ? await prisma.resume.findFirst({ where: { id: requestedResumeId, userId } })
-      : await prisma.resume.findFirst({ where: { userId, isActive: true } });
+      : null;
 
     if (!resume) {
-      resume = await prisma.resume.findFirst({ where: { userId } });
+      const allUserResumes = await prisma.resume.findMany({
+        where: { userId },
+        orderBy: [{ isActive: "desc" }, { updatedAt: "desc" }],
+      });
+      const selected = selectBestResumeForJob(allUserResumes, {
+        jobTitle,
+        jobDescription,
+      });
+      resume = selected?.resume || allUserResumes[0] || null;
     }
 
     if (!resume) {
@@ -146,6 +155,7 @@ export async function POST(req: NextRequest) {
       if (rawTexBuf) sourceLatex = rawTexBuf.toString("utf-8");
     }
     if (!sourceLatex) {
+      const selectedSpecialty = detectResumeSpecialty(resume).fileFamily;
       const savedTexResume = await prisma.resume.findFirst({
         where: {
           userId,
@@ -153,7 +163,11 @@ export async function POST(req: NextRequest) {
         },
         orderBy: [{ isActive: "desc" }, { updatedAt: "desc" }],
       });
-      if (savedTexResume) {
+      if (
+        savedTexResume &&
+        (savedTexResume.id === resume.id ||
+          detectResumeSpecialty(savedTexResume).fileFamily === selectedSpecialty)
+      ) {
         const rawTexBuf = await storage.readFile(savedTexResume.filePath).catch(() => null);
         if (rawTexBuf) sourceLatex = rawTexBuf.toString("utf-8");
       }

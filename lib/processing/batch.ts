@@ -7,6 +7,7 @@ import { getReadableResumeText, isReadableResumeText, knownRoleTitle, JobTargetP
 import { autoTailorResumeToJD, type CanonicalResume } from "@/lib/ats/tailor";
 import { extractCompetencyMatrix } from "@/lib/ats/parse";
 import { compileValidatedPdf } from "@/lib/ats/pdf-artifact";
+import { detectResumeSpecialty, selectBestResumeForJob } from "@/lib/ats/resume-selector";
 
 const MAX_RETRIES = parseInt(process.env.MAX_PROCESSING_RETRIES || "2", 10);
 const DEFAULT_CONCURRENCY = parseInt(process.env.PROCESSING_CONCURRENCY || "3", 10);
@@ -168,24 +169,31 @@ export async function processScreenshotItem(screenshotId: string): Promise<boole
     }
 
     if (hasValidEmail && !extraction.incompleteJobPost) {
-      // Find active resume for user if batch doesn't have one or if current one is unreadable
-      let resume = screenshot.batch.resume;
-      if (!resume || !isReadableResumeText(resume.extractedText)) {
-        resume = await prisma.resume.findFirst({
-          where: { userId: screenshot.batch.userId, isActive: true },
-          orderBy: { updatedAt: "desc" },
-        });
-      }
+      // Select the best-matching reference resume for this job post (AI, FDE, Full-Stack/General, etc.)
+      const allUserResumes = await prisma.resume.findMany({
+        where: { userId: screenshot.batch.userId },
+        orderBy: [{ isActive: "desc" }, { updatedAt: "desc" }],
+      });
+      const readableCandidates = allUserResumes.filter((r) => isReadableResumeText(r.extractedText));
+      const candidatePool = readableCandidates.length > 0 ? readableCandidates : allUserResumes;
 
-      // If still missing or unreadable, fall back to any resume with readable text
-      if (!resume || !isReadableResumeText(resume.extractedText)) {
-        resume = await prisma.resume.findFirst({
-          where: {
-            userId: screenshot.batch.userId,
-            ...(resume ? { id: { not: resume.id } } : {}),
-          },
-          orderBy: [{ isActive: "desc" }, { updatedAt: "desc" }],
-        });
+      const selected = selectBestResumeForJob(
+        candidatePool,
+        {
+          jobTitle: roleTitle,
+          jobDescription: extraction.jobDescription,
+          requiredSkills: Array.isArray(extraction.requiredSkills)
+            ? extraction.requiredSkills.join(", ")
+            : extraction.requiredSkills,
+        },
+        screenshot.batch.resumeId
+      );
+
+      let resume = selected?.resume || screenshot.batch.resume || candidatePool[0] || null;
+      if (selected) {
+        console.log(
+          `Screenshot ${screenshot.id}: selected resume "${selected.resume.fileName}" (jobFamily=${selected.jobFamily}, reason=${selected.reason})`
+        );
       }
 
       if (resume) {
@@ -230,6 +238,7 @@ export async function processScreenshotItem(screenshotId: string): Promise<boole
             if (rawTexBuf) sourceLatex = rawTexBuf.toString("utf-8");
           }
           if (!sourceLatex) {
+            const selectedSpecialty = detectResumeSpecialty(resume).fileFamily;
             const savedTexResume = await prisma.resume.findFirst({
               where: {
                 userId: screenshot.batch.userId,
@@ -237,7 +246,11 @@ export async function processScreenshotItem(screenshotId: string): Promise<boole
               },
               orderBy: [{ isActive: "desc" }, { updatedAt: "desc" }],
             });
-            if (savedTexResume) {
+            if (
+              savedTexResume &&
+              (savedTexResume.id === resume.id ||
+                detectResumeSpecialty(savedTexResume).fileFamily === selectedSpecialty)
+            ) {
               const rawTexBuf = await storage.readFile(savedTexResume.filePath).catch(() => null);
               if (rawTexBuf) sourceLatex = rawTexBuf.toString("utf-8");
             }

@@ -23,6 +23,7 @@ export interface RegionAwareExtraction {
   category: string;
   jobTitle: string | null;
   companyName: string | null;
+  recipientEmail?: string | null;
   jobDescription: string | null;
   confidence: "HIGH" | "MEDIUM" | "LOW";
   manualReviewReason: string | null;
@@ -120,7 +121,9 @@ export function applyScreenshotRegionGuards<T extends RegionAwareExtraction>(ext
   // Completeness: only meaningful for screenshots that should contain a job post.
   //  - BLOCKING (incompleteJobPost): too little job content to tailor an application from (clipped to nothing).
   //  - NON-BLOCKING (titleUnknown): the post still has a substantive description, but the title is clipped or
-  //    unreadable. The application can go out with a neutral role wording; the title is never guessed.
+  //    unreadable. When a valid recipientEmail is present, infer a suitable title and proceed normally without
+  //    forcing manual review.
+  const hasValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(out.recipientEmail || "").trim());
   if (JOB_CATEGORIES.has(out.category)) {
     const jdLength = (out.jobDescription || "").trim().length;
     if (jdLength < MIN_JD_CHARS) {
@@ -139,15 +142,25 @@ export function applyScreenshotRegionGuards<T extends RegionAwareExtraction>(ext
         const fromExcluded = excluded.some((r) => containsPhrase(`${r.text} ${r.description}`, claimed)) && !containsPhrase(postText, claimed);
         const claimedOk = claimed.length >= 3 && claimed.length <= 60 && !fromExcluded;
         const family = detectRoleFamily(null, `${postText} ${String(jobRegionText || out.jobDescription || "").match(/#[\p{L}\p{N}_]+/gu)?.join(" ") || ""}`);
-        const inferred = claimedOk ? claimed : family !== "generic" ? ROLE_PROFILES[family].label : "";
+        const inferred = claimedOk
+          ? claimed
+          : family !== "generic"
+            ? ROLE_PROFILES[family].label
+            : hasValidEmail && !out.incompleteJobPost
+              ? ROLE_PROFILES.generic.label
+              : "";
         out.inferredRoleTitle = inferred || null;
         if (inferred && !out.incompleteJobPost) {
           out.jobTitle = inferred;
         }
-        notes.push(inferred ? `Job title is not stated in the screenshot; the role was inferred from the post content as "${inferred}". Please verify before sending` : "Job title is not visible and the role is not clear from the post, so the draft uses neutral wording (\"the open position\"). Please verify before sending");
+        if (!hasValidEmail || !inferred || out.incompleteJobPost) {
+          notes.push(inferred ? `Job title is not stated in the screenshot; the role was inferred from the post content as "${inferred}". Please verify before sending` : "Job title is not visible and the role is not clear from the post, so the draft uses neutral wording (\"the open position\"). Please verify before sending");
+        }
       } else {
         out.inferredRoleTitle = null;
-        notes.push("Part of the post is clipped; please verify against the original post before sending");
+        if (!hasValidEmail || out.incompleteJobPost) {
+          notes.push("Part of the post is clipped; please verify against the original post before sending");
+        }
       }
     }
   }
@@ -155,6 +168,14 @@ export function applyScreenshotRegionGuards<T extends RegionAwareExtraction>(ext
 
   if (notes.length > 0) {
     out.manualReviewReason = [out.manualReviewReason, ...notes].filter(Boolean).join(" | ");
+  } else if (
+    hasValidEmail &&
+    !out.incompleteJobPost &&
+    out.jobTitle &&
+    out.manualReviewReason &&
+    /title|clipped|cut off|scrolled|inferred|header/i.test(out.manualReviewReason)
+  ) {
+    out.manualReviewReason = null;
   }
   return out;
 }
