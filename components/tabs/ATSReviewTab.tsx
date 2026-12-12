@@ -45,7 +45,7 @@ import {
   extractCompanyNameFromJD,
 } from "@/lib/ats/tailor";
 
-type Resume = { id: string; fileName: string; isActive: boolean };
+type Resume = { id: string; fileName: string; filePath?: string; isActive: boolean };
 
 type DiagnosticTab =
   | "all"
@@ -79,7 +79,13 @@ function replaceFlexible(fullText: string, original: string, replacement: string
 }
 
 export default function ATSReviewTab({ resumes }: { resumes: Resume[] }) {
-  const [resumeId, setResumeId] = useState("");
+  const [resumeId, setResumeId] = useState("auto");
+  const [selectedResumeInfo, setSelectedResumeInfo] = useState<{
+    id: string;
+    fileName: string;
+    jobFamily: string;
+    reason: string;
+  } | null>(null);
   const [resumeFile, setResumeFile] = useState<File | null>(null);
   const [jobImage, setJobImage] = useState<File | null>(null);
   const [jobText, setJobText] = useState("");
@@ -156,7 +162,8 @@ export default function ATSReviewTab({ resumes }: { resumes: Resume[] }) {
   }
 
   const preview = useRef<HTMLDivElement>(null);
-  const effectiveId = resumeId || resumes.find((r) => r.isActive)?.id || "";
+  const referenceResumes = resumes.filter((r) => !r.filePath || !/(?:^|\/)tailored-/i.test(r.filePath));
+  const effectiveId = resumeId || "auto";
 
   // Compute active requirements deterministically from jobText or report
   const activeRequirements = (jobText && extractRequirementsFromJobText(jobText).length > 0)
@@ -335,6 +342,8 @@ export default function ATSReviewTab({ resumes }: { resumes: Resume[] }) {
       const form = new FormData();
       if (resumeFile && (text === originalText || !text)) {
         form.set("resume", resumeFile);
+      } else if (effectiveId === "auto" && !resumeFile && text === originalText) {
+        form.set("resumeId", "auto");
       } else if (text) {
         form.set("resumeText", text);
       } else if (resumeFile) {
@@ -358,6 +367,7 @@ export default function ATSReviewTab({ resumes }: { resumes: Resume[] }) {
       setOriginalText(data.resumeText);
       setJobText(data.jobText);
       setMethod(data.method);
+      setSelectedResumeInfo(data.selectedResume || null);
       let detectedLatex = previousLatex;
       if (data.rawLatex && typeof data.rawLatex === "string" && data.rawLatex.trim()) {
         detectedLatex = data.rawLatex;
@@ -1035,15 +1045,20 @@ export default function ATSReviewTab({ resumes }: { resumes: Resume[] }) {
             <select
               className={field}
               value={effectiveId}
-              onChange={(e) => { setResumeId(e.target.value); setResumeFile(null); resetSource(); }}
+              onChange={(e) => { setResumeId(e.target.value); setResumeFile(null); setSelectedResumeInfo(null); resetSource(); }}
             >
-              <option value="">Choose a saved resume...</option>
-              {resumes.map((r) => (
+              <option value="auto">Auto-Match Best Resume for JD (Recommended)</option>
+              {referenceResumes.map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.fileName} {r.isActive ? " (Active)" : ""}
                 </option>
               ))}
             </select>
+            {selectedResumeInfo && (
+              <p className="mt-1.5 text-[11px] text-emerald-400 font-medium">
+                Matched for JD: {selectedResumeInfo.fileName} ({selectedResumeInfo.jobFamily})
+              </p>
+            )}
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-300">Or Upload File (PDF, DOCX, TXT, TEX, Photo)</label>

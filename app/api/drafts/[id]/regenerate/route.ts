@@ -7,6 +7,7 @@ import { requireUser, assertDraftAccess, AuthError } from "@/lib/auth/authorizat
 import { autoTailorResumeToJD } from "@/lib/ats/tailor";
 import { compileValidatedPdf } from "@/lib/ats/pdf-artifact";
 import { extractCompetencyMatrix } from "@/lib/ats/parse";
+import { detectResumeSpecialty, selectBestResumeForJob } from "@/lib/ats/resume-selector";
 
 export async function POST(
   req: NextRequest,
@@ -35,18 +36,6 @@ export async function POST(
       return NextResponse.json({ success: false, error: "Draft not found" }, { status: 404 });
     }
 
-    // Find active resume for this authenticated user
-    const activeResume = await prisma.resume.findFirst({
-      where: { userId, isActive: true },
-    });
-
-    if (!activeResume) {
-      return NextResponse.json(
-        { success: false, error: "No active resume with extracted text found for this user." },
-        { status: 400 }
-      );
-    }
-
     // Build job details from extraction result or existing draft
     const extractionResult = draft.screenshot?.result;
     const jobDetails = {
@@ -71,6 +60,27 @@ export async function POST(
       manualReviewReason: null,
     };
 
+    // Select the best-matching reference resume for this job post
+    const allUserResumes = await prisma.resume.findMany({
+      where: { userId },
+      orderBy: [{ isActive: "desc" }, { updatedAt: "desc" }],
+    });
+    const selected = selectBestResumeForJob(allUserResumes, {
+      jobTitle: jobDetails.jobTitle,
+      jobDescription: jobDetails.jobDescription,
+      requiredSkills: Array.isArray(jobDetails.requiredSkills)
+        ? jobDetails.requiredSkills.join(", ")
+        : undefined,
+    });
+    const activeResume = selected?.resume || allUserResumes[0] || null;
+
+    if (!activeResume) {
+      return NextResponse.json(
+        { success: false, error: "No resume with extracted text found for this user." },
+        { status: 400 }
+      );
+    }
+
     const resumeText = await getReadableResumeText(activeResume);
     if (resumeText !== activeResume.extractedText) {
       await prisma.resume.update({ where: { id: activeResume.id }, data: { extractedText: resumeText } });
@@ -83,6 +93,7 @@ export async function POST(
       if (rawTexBuf) sourceLatex = rawTexBuf.toString("utf-8");
     }
     if (!sourceLatex) {
+      const selectedSpecialty = detectResumeSpecialty(activeResume).fileFamily;
       const savedTexResume = await prisma.resume.findFirst({
         where: {
           userId,
@@ -90,7 +101,11 @@ export async function POST(
         },
         orderBy: [{ isActive: "desc" }, { updatedAt: "desc" }],
       });
-      if (savedTexResume) {
+      if (
+        savedTexResume &&
+        (savedTexResume.id === activeResume.id ||
+          detectResumeSpecialty(savedTexResume).fileFamily === selectedSpecialty)
+      ) {
         const rawTexBuf = await storage.readFile(savedTexResume.filePath).catch(() => null);
         if (rawTexBuf) sourceLatex = rawTexBuf.toString("utf-8");
       }
